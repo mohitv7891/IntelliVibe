@@ -1,8 +1,9 @@
 // src/components/VideoInterviewPage.jsx (Modern Professional Design)
 
-import React, { useState, useEffect, useRef, Component } from 'react';
-import { useParams } from 'react-router-dom';
+import React, { useState, useEffect, useRef, Component, useCallback, useContext } from 'react';
+import { useParams, useNavigate, useLocation, UNSAFE_NavigationContext } from 'react-router-dom';
 import { useMediaCleanup } from '../hooks/useMediaCleanup';
+import useTextToSpeech from '../utils/useTextToSpeech';
 import io from 'socket.io-client';
 import { 
     Video, 
@@ -66,6 +67,248 @@ class ErrorBoundary extends Component {
     }
 }
 
+// --- Custom Hooks ---
+
+/**
+ * Hook for managing media stream and camera cleanup
+ */
+const useMediaStream = () => {
+    const [isCameraReady, setIsCameraReady] = useState(false);
+    const [error, setError] = useState(null);
+    const localStreamRef = useRef(null);
+    const supportedMimeType = useRef(null);
+
+    const cleanup = useCallback(() => {
+        if (localStreamRef.current) {
+            console.log('[MediaStream] Cleaning up media tracks...');
+            localStreamRef.current.getTracks().forEach(track => {
+                console.log(`[MediaStream] Stopping track: ${track.kind}`);
+                track.stop();
+            });
+            localStreamRef.current = null;
+        }
+        setIsCameraReady(false);
+    }, []);
+
+    const initialize = useCallback(async () => {
+        try {
+            console.log("[MediaStream] Requesting media devices...");
+            const stream = await navigator.mediaDevices.getUserMedia({ 
+                video: true, 
+                audio: {
+                    echoCancellation: true,
+                    noiseSuppression: true,
+                    autoGainControl: true,
+                    sampleRate: 16000,
+                    channelCount: 1
+                }
+            });
+            
+            localStreamRef.current = stream;
+            setIsCameraReady(true);
+            setError(null);
+            console.log("[MediaStream] Media stream acquired successfully");
+            
+            // Check MIME type support
+            supportedMimeType.current = findSupportedMimeType();
+            if (!supportedMimeType.current) {
+                throw new Error("Browser does not support required audio formats");
+            }
+            console.log(`[MediaStream] Found supported MIME type: ${supportedMimeType.current}`);
+
+        } catch (err) {
+            console.error("[MediaStream] Error accessing media devices:", err);
+            setError(err.message);
+            setIsCameraReady(false);
+        }
+    }, []);
+
+    // Cleanup on unmount
+    useEffect(() => {
+        return cleanup;
+    }, [cleanup]);
+
+    return { 
+        localStreamRef, 
+        isCameraReady, 
+        error, 
+        supportedMimeType, 
+        initialize, 
+        cleanup 
+    };
+};
+
+/**
+ * Hook for managing TTS functionality
+ */
+
+const useTextToSpeech_browser = () => {
+    const [isBotSpeaking, setIsBotSpeaking] = useState(false);
+    const [availableVoices, setAvailableVoices] = useState([]);
+
+    const loadVoices = useCallback(() => {
+        const voices = window.speechSynthesis.getVoices();
+        setAvailableVoices(voices);
+        console.log('=== AVAILABLE VOICES ===');
+        voices.forEach((voice, index) => {
+            console.log(`${index}: ${voice.name} (${voice.lang}) - ${voice.default ? 'DEFAULT' : ''}`);
+        });
+        console.log('=== END VOICES ===');
+    }, []);
+
+    const speak = useCallback((text) => {
+        if (!window.speechSynthesis || !text) {
+            setIsBotSpeaking(false);
+            return;
+        }
+
+        try {
+            window.speechSynthesis.cancel();
+            const utter = new window.SpeechSynthesisUtterance(text);
+            
+            // Use the most natural browser voice available
+            const naturalVoice = availableVoices.find(v => 
+                v.name.includes('Google') || 
+                v.name.includes('Neural') ||
+                v.name.includes('Wavenet') ||
+                v.name.includes('Microsoft') ||
+                v.name.includes('Samantha') ||
+                v.name.includes('Alex')
+            ) || availableVoices[0];
+
+            if (naturalVoice) {
+                utter.voice = naturalVoice;
+                console.log(`Using voice: ${naturalVoice.name} (${naturalVoice.lang})`);
+            } else {
+                utter.lang = 'en-US';
+            }
+            
+            utter.rate = 0.9;
+            utter.pitch = 1.1;
+            utter.volume = 0.8;
+            
+            utter.onstart = () => setIsBotSpeaking(true);
+            utter.onend = () => setIsBotSpeaking(false);
+            utter.onerror = (err) => {
+                console.error('[TTS] Speech synthesis error:', err);
+                setIsBotSpeaking(false);
+            };
+            
+            window.speechSynthesis.speak(utter);
+        } catch (error) {
+            console.error('[TTS] Error creating speech utterance:', error);
+            setIsBotSpeaking(false);
+        }
+    }, [availableVoices]);
+
+    const stopSpeaking = useCallback(() => {
+        if (window.speechSynthesis) {
+            window.speechSynthesis.cancel();
+        }
+        setIsBotSpeaking(false);
+    }, []);
+
+    useEffect(() => {
+        loadVoices();
+        if (window.speechSynthesis.onvoiceschanged !== undefined) {
+            window.speechSynthesis.onvoiceschanged = loadVoices;
+        }
+        return () => {
+            if (window.speechSynthesis.onvoiceschanged) {
+                window.speechSynthesis.onvoiceschanged = null;
+            }
+        };
+    }, [loadVoices]);
+
+    return { isBotSpeaking, speak, stopSpeaking };
+};
+
+/**
+ * Hook for managing navigation and cleanup
+ */
+const useNavigationGuard = (isInterviewActive, onCleanup) => {
+    const navigate = useNavigate();
+    const { navigator } = useContext(UNSAFE_NavigationContext);
+
+    useEffect(() => {
+        const handleBeforeUnload = (event) => {
+            if (isInterviewActive) {
+                event.preventDefault();
+                event.returnValue = 'You have an interview in progress. Are you sure you want to leave?';
+                return event.returnValue;
+            }
+        };
+
+        const handlePopState = (event) => {
+            if (isInterviewActive) {
+                const confirmed = window.confirm('You have an interview in progress. Are you sure you want to leave?');
+                if (!confirmed) {
+                    event.preventDefault();
+                    window.history.pushState(null, '', window.location.href);
+                    return;
+                }
+                onCleanup();
+            }
+        };
+
+        window.addEventListener('beforeunload', handleBeforeUnload);
+        window.addEventListener('popstate', handlePopState);
+
+        // Intercept SPA navigations (pushState/replaceState) on window.history
+        const originalPushState = window.history.pushState.bind(window.history);
+        const originalReplaceState = window.history.replaceState.bind(window.history);
+
+        window.history.pushState = (...args) => {
+            if (isInterviewActive) {
+                const confirmed = window.confirm('You have an interview in progress. Do you want to leave and stop camera/mic?');
+                if (!confirmed) return null;
+                onCleanup();
+            }
+            return originalPushState(...args);
+        };
+
+        window.history.replaceState = (...args) => {
+            if (isInterviewActive) {
+                const confirmed = window.confirm('You have an interview in progress. Do you want to leave and stop camera/mic?');
+                if (!confirmed) return null;
+                onCleanup();
+            }
+            return originalReplaceState(...args);
+        };
+
+        // Capture link clicks to prompt before navigation
+        const handleDocumentClick = (e) => {
+            try {
+                const anchor = e.target.closest && e.target.closest('a[href]');
+                if (!anchor) return;
+                const href = anchor.getAttribute('href');
+                if (!href || href.startsWith('#') || anchor.target === '_blank') return;
+                const url = new URL(href, window.location.origin);
+                const sameOrigin = url.origin === window.location.origin;
+                if (!sameOrigin) return; // allow external links
+                if (isInterviewActive) {
+                    e.preventDefault();
+                    const confirmed = window.confirm('You have an interview in progress. Do you want to leave and stop camera/mic?');
+                    if (!confirmed) return;
+                    onCleanup();
+                    // proceed with navigation after cleanup
+                    window.location.href = url.pathname + url.search + url.hash;
+                }
+            } catch {}
+        };
+        document.addEventListener('click', handleDocumentClick, true);
+
+        return () => {
+            window.removeEventListener('beforeunload', handleBeforeUnload);
+            window.removeEventListener('popstate', handlePopState);
+            // Restore original history methods
+            window.history.pushState = originalPushState;
+            window.history.replaceState = originalReplaceState;
+            document.removeEventListener('click', handleDocumentClick, true);
+        };
+    }, [isInterviewActive, onCleanup, navigate]);
+};
+
 // --- Helper Functions ---
 /**
  * Finds the first supported MIME type from a list of candidates.
@@ -87,7 +330,7 @@ const findSupportedMimeType = () => {
 };
 
 // --- UI Components ---
-const Lobby = ({ onStartInterview, localStream, isCameraReady, isSocketReady }) => (
+const Lobby = ({ onStartInterview, localStream, isCameraReady, isSocketReady, error }) => (
     <div className="w-full max-w-4xl mx-auto bg-white/80 backdrop-blur-xl rounded-3xl shadow-2xl border border-white/20 overflow-hidden">
         {/* Header */}
         <div className="bg-gradient-to-br from-slate-50 to-white p-8 border-b border-slate-100">
@@ -208,7 +451,7 @@ const Lobby = ({ onStartInterview, localStream, isCameraReady, isSocketReady }) 
     </div>
 );
 
-const InterviewScreen = ({ localStream, currentQuestion, questionNumber, liveTranscript, onToggleAnswer, onSkipBotVoice, isRecording, isBotSpeaking }) => (
+const InterviewScreen = ({ localStream, currentQuestion, questionNumber, liveTranscript, onToggleAnswer, onSkipBotVoice, isRecording, isBotSpeaking, error }) => (
     <div className="w-full max-w-7xl mx-auto bg-white/80 backdrop-blur-xl rounded-3xl shadow-2xl border border-white/20 overflow-hidden">
         {/* Header */}
         <div className="bg-gradient-to-br from-slate-50 to-white p-6 border-b border-slate-100">
@@ -238,6 +481,16 @@ const InterviewScreen = ({ localStream, currentQuestion, questionNumber, liveTra
         </div>
 
         <div className="p-8">
+            {/* Error Display */}
+            {error && (
+                <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl">
+                    <div className="flex items-center gap-2 text-red-800">
+                        <AlertCircle className="h-5 w-5" />
+                        <span className="font-medium">Error: {error}</span>
+                    </div>
+                </div>
+            )}
+            
             <div className="grid grid-cols-12 gap-8">
                 {/* Video Feed */}
                 <div className="col-span-4 space-y-6">
@@ -339,25 +592,31 @@ const InterviewScreen = ({ localStream, currentQuestion, questionNumber, liveTra
                         </button>
                         
                         <button 
-                            onClick={onToggleAnswer}
-                            className={`px-8 py-4 rounded-xl font-bold text-lg flex items-center gap-3 shadow-xl hover:shadow-2xl transition-all duration-300 transform hover:scale-105 ${
-                                isRecording 
-                                    ? 'bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white' 
-                                    : 'bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-700 hover:to-green-700 text-white'
-                            }`}
-                        >
-                            {isRecording ? (
-                                <>
-                                    <Square className="h-6 w-6" />
-                                    End Answer
-                                </>
-                            ) : (
-                                <>
-                                    <Play className="h-6 w-6" />
-                                    Start Answer
-                                </>
-                            )}
-                        </button>
+    onClick={onToggleAnswer}
+    disabled={isBotSpeaking}
+    className={`
+        px-8 py-4 rounded-xl font-bold text-lg flex items-center gap-3 shadow-xl transition-all duration-300 
+        ${isBotSpeaking 
+            ? 'bg-gray-400 text-gray-100 cursor-not-allowed scale-100 shadow-none' // disabled style
+            : isRecording 
+                ? 'bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white hover:shadow-2xl transform hover:scale-105' 
+                : 'bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-700 hover:to-green-700 text-white hover:shadow-2xl transform hover:scale-105'
+        }
+    `}
+>
+    {isRecording ? (
+        <>
+            <Square className="h-6 w-6" />
+            End Answer
+        </>
+    ) : (
+        <>
+            <Play className="h-6 w-6" />
+            Start Answer
+        </>
+    )}
+</button>
+
                     </div>
                 </div>
             </div>
@@ -397,8 +656,13 @@ const ThankYouScreen = () => (
 const VideoPlayer = ({ stream, muted }) => {
     const videoRef = useRef(null);
     useEffect(() => { 
-        if (stream && videoRef.current) {
-            videoRef.current.srcObject = stream;
+        if (videoRef.current) {
+            if (stream) {
+                videoRef.current.srcObject = stream;
+            } else {
+                // Ensure camera preview fully detaches when stream is cleaned up
+                videoRef.current.srcObject = null;
+            }
         }
     }, [stream]);
     return <video ref={videoRef} autoPlay muted={muted} className="w-full h-full object-cover" />;
@@ -407,80 +671,61 @@ const VideoPlayer = ({ stream, muted }) => {
 // --- Main Page Component ---
 const VideoInterviewPage = () => {
     const { applicationId } = useParams();
+    const location = useLocation();
     const [interviewState, setInterviewState] = useState('Lobby');
     const [currentQuestion, setCurrentQuestion] = useState('');
     const [questionNumber, setQuestionNumber] = useState(0);
     const [liveTranscript, setLiveTranscript] = useState('');
     const transcriptBufferRef = useRef('');
     const [isSocketReady, setIsSocketReady] = useState(false);
-    
-    // Debug effect to track liveTranscript changes
-    useEffect(() => {
-        console.log('[Debug] liveTranscript state changed:', liveTranscript);
-    }, [liveTranscript]);
-    const [isCameraReady, setIsCameraReady] = useState(false);
     const [isRecording, setIsRecording] = useState(false);
-    // In VideoInterviewPage, add state to track if TTS is speaking
-    const [isBotSpeaking, setIsBotSpeaking] = useState(false);
+    const [error, setError] = useState(null);
+    const hasFinalCleanupRef = useRef(false);
+
+    // Custom hooks
+    const { 
+        localStreamRef, 
+        isCameraReady, 
+        error: mediaError, 
+        supportedMimeType, 
+        initialize: initializeMedia, 
+        cleanup: cleanupMedia 
+    } = useMediaStream();
+    
+    const { isBotSpeaking, speak, stopSpeaking } = useTextToSpeech();
 
     const socketRef = useRef(null);
     const mediaRecorderRef = useRef(null);
-    const localStreamRef = useRef(null);
-    const supportedMimeType = useRef(null);
 
-    // Use media cleanup hook
+    // Navigation guard
+    const isInterviewActive = interviewState === 'Interviewing';
+    const handleCleanup = useCallback(() => {
+        console.log('[Cleanup] Performing full cleanup...');
+        stopSpeaking();
+        stopRecording();
+        if (socketRef.current) {
+            socketRef.current.disconnect();
+        }
+        cleanupMedia();
+    }, [stopSpeaking, cleanupMedia]);
+
+    useNavigationGuard(isInterviewActive, handleCleanup);
+
+    // Use media cleanup hook as additional safety
     useMediaCleanup(localStreamRef, 'VideoInterviewPage');
 
-    // ---- EFFECT to prevent navigation during interview ----
+    // ---- EFFECT 1: Initialize Media on mount ----
     useEffect(() => {
-        const handleBeforeUnload = (event) => {
-            if (interviewState === 'Interviewing') {
-                event.preventDefault();
-                // Most browsers show a generic message, but this is for older ones
-                event.returnValue = 'You have an interview in progress. Are you sure you want to leave?';
-            }
-        };
+        initializeMedia();
+    }, [initializeMedia]);
 
-        window.addEventListener('beforeunload', handleBeforeUnload);
-
-        return () => {
-            window.removeEventListener('beforeunload', handleBeforeUnload);
-        };
-    }, [interviewState]);
-
-    // ---- EFFECT 1: Initialize Camera and check for MIME type support ----
+    // ---- EFFECT 2: Handle media errors ----
     useEffect(() => {
-        async function setup() {
-            console.log("[Setup] Requesting media devices...");
-            try {
-                const stream = await navigator.mediaDevices.getUserMedia({ 
-                    video: true, 
-                    audio: {
-                        echoCancellation: true,
-                        noiseSuppression: true,
-                        autoGainControl: true,
-                        sampleRate: 16000,
-                        channelCount: 1
-                    }
-                });
-                localStreamRef.current = stream;
-                setIsCameraReady(true);
-                console.log("[Setup] Media stream acquired.", stream);
-                
-                supportedMimeType.current = findSupportedMimeType();
-                if (!supportedMimeType.current) {
-                    alert("Your browser does not support the required audio formats for recording. Please try a different browser like Chrome or Firefox.");
-                    return;
-                }
-                console.log(`[Setup] Found supported MIME type: ${supportedMimeType.current}`);
-
-            } catch (error) {
-                console.error("[Setup] Error accessing media devices.", error);
-                alert("Camera and microphone access is required. Please refresh and grant permissions.");
-            }
+        if (mediaError) {
+            setError(`Media Error: ${mediaError}`);
         }
-        setup();
-    }, []);
+    }, [mediaError]);
+
 
     // ---- EFFECT 2: Manage Socket.IO Connection ----
     useEffect(() => {
@@ -499,29 +744,22 @@ const VideoInterviewPage = () => {
         });
 
         socket.on('new-question', (data) => {
-            const { question, questionNumber } = data;
-            console.log(`[Socket] <== Received question #${questionNumber}: "${question}"`);
-            setCurrentQuestion(question);
-            setQuestionNumber(questionNumber);
-            setLiveTranscript('');
-            transcriptBufferRef.current = '';
-            // --- TTS: Speak the question aloud ---
-            if (window.speechSynthesis) {
-                window.speechSynthesis.cancel(); // Stop any ongoing speech
-                const utter = new window.SpeechSynthesisUtterance(question);
-               utter.name="en-IN-Chirp3-HD-Zephyr";
-                 utter.lang = 'en-IN';
-                utter.rate = 1;
-                utter.pitch = 1;
-                utter.onstart = () => setIsBotSpeaking(true);
-                utter.onend = () => setIsBotSpeaking(false);
-                window.speechSynthesis.speak(utter);
-            } else {
-                setIsBotSpeaking(false);
+            try {
+                const { question, questionNumber } = data;
+                console.log(`[Socket] <== Received question #${questionNumber}: "${question}"`);
+                setCurrentQuestion(question);
+                setQuestionNumber(questionNumber);
+                setLiveTranscript('');
+                transcriptBufferRef.current = '';
+                
+                // Use TTS hook to speak the question
+                speak(question);
+                
+                console.log("[Flow] New question received. Waiting for user to start recording...");
+            } catch (error) {
+                console.error('[Socket] Error handling new question:', error);
+                setError('Failed to process new question');
             }
-            console.log("question" + question);
-            console.log("[Flow] New question received. Waiting for user to start recording...");
-            // Removed automatic startRecording here
         });
 
         socket.on('live-transcript', (transcript) => {
@@ -541,7 +779,19 @@ const VideoInterviewPage = () => {
 
         socket.on('interview-finished', () => {
             console.log('[Socket] <== Interview finished by server.');
-            stopRecording();
+            try {
+                // Stop any ongoing recording, TTS, and turn off camera/mic
+                stopRecording();
+                stopSpeaking();
+                cleanupMedia();
+                // Explicitly clear video element stream to release camera preview immediately
+                const videoEl = document.querySelector('video');
+                if (videoEl) {
+                    videoEl.srcObject = null;
+                }
+            } catch (err) {
+                console.error('[Cleanup] Error during finish cleanup:', err);
+            }
             setInterviewState('Finished');
         });
 
@@ -554,26 +804,38 @@ const VideoInterviewPage = () => {
 
         return () => {
             console.log('[Cleanup] Component unmounting. Disconnecting socket and stopping media.');
-            if (socket) socket.disconnect();
-            if (localStreamRef.current) {
-                localStreamRef.current.getTracks().forEach(track => {
-                    console.log(`[Cleanup] Stopping track: ${track.kind}`);
-                    track.stop();
-                });
-                localStreamRef.current = null;
-            }
-            stopRecording();
-            // --- TTS: Stop any ongoing speech on unmount ---
-            if (window.speechSynthesis) {
-                window.speechSynthesis.cancel();
-            }
+            handleCleanup();
         };
     }, [applicationId]);
 
+    // ---- EFFECT 3: Watch route changes and cleanup if leaving interview URL ----
+    useEffect(() => {
+        const interviewPathPrefix = `/candidate/interview/${applicationId}`;
+        const isOnInterviewRoute = location.pathname.startsWith(interviewPathPrefix);
+        if (!isOnInterviewRoute) {
+            // If leaving the interview route while interview is active, prompt and cleanup
+            if (interviewState === 'Interviewing') {
+                const confirmed = window.confirm('You are leaving the interview. Your camera and microphone will be turned off. Continue?');
+                if (!confirmed) {
+                    // Force redirect back via navigate to re-render properly
+                    try {
+                        // Use navigate to restore route without mutating history manually
+                        const navigateBack = (window.__routerNavigateBack = window.__routerNavigateBack || null);
+                    } catch {}
+                    window.history.pushState(null, '', interviewPathPrefix);
+                    return;
+                }
+            }
+            // Always cleanup when leaving interview page regardless of state
+            handleCleanup();
+        }
+    }, [location.pathname, applicationId, interviewState, handleCleanup]);
+
     // ---- Media Recorder Logic ----
-    const startRecording = () => {
+    const startRecording = useCallback(() => {
         if (!localStreamRef.current) {
             console.error("[Recorder] Cannot start recording: Media stream is not available.");
+            setError("Media stream not available for recording");
             return;
         }
 
@@ -584,45 +846,41 @@ const VideoInterviewPage = () => {
             const audioTracks = localStreamRef.current.getAudioTracks();
             if (audioTracks.length === 0) {
                 console.error("[Recorder] No audio tracks found in the stream.");
+                setError("No audio tracks available for recording");
                 return;
             }
 
             const audioStream = new MediaStream(audioTracks);
-
-            // Use the first supported MIME type
-            const mimeType = findSupportedMimeType();
+            const mimeType = supportedMimeType.current;
+            
             if (!mimeType) {
-                alert("Your browser does not support the required audio formats for recording. Please try a different browser like Chrome or Firefox.");
+                setError("Browser does not support required audio formats");
                 return;
             }
+
             mediaRecorderRef.current = new MediaRecorder(audioStream, {
                 mimeType,
                 audioBitsPerSecond: 16000,
                 audioChannels: 1
             });
+            
             console.log(`[Recorder] Using format: ${mimeType}`);
 
-            console.log(`[Recorder] MediaRecorder created with settings:`, {
-                audioBitsPerSecond: 16000,
-                audioTracks: audioStream.getAudioTracks().length,
-                mimeType: mediaRecorderRef.current.mimeType
-            });
-
-            // Start streaming to backend
-            if (socketRef.current && socketRef.current.connected) {
-                socketRef.current.emit('start-audio-stream');
-            }
-
+            // Event handlers
             mediaRecorderRef.current.ondataavailable = (event) => {
-                if (event.data.size > 0 && socketRef.current && socketRef.current.connected) {
+                if (event.data.size > 0 && socketRef.current?.connected) {
                     event.data.arrayBuffer().then(buffer => {
                         socketRef.current.emit('audio-chunk', buffer);
+                    }).catch(err => {
+                        console.error('[Recorder] Error processing audio data:', err);
                     });
                 }
             };
 
             mediaRecorderRef.current.onerror = (error) => {
                 console.error("[Recorder] MediaRecorder error:", error);
+                setError("Recording error occurred");
+                setIsRecording(false);
             };
 
             mediaRecorderRef.current.onstart = () => {
@@ -631,58 +889,136 @@ const VideoInterviewPage = () => {
 
             mediaRecorderRef.current.onstop = () => {
                 console.log("[Recorder] MediaRecorder stopped.");
-                if (socketRef.current && socketRef.current.connected) {
+                if (socketRef.current?.connected) {
                     socketRef.current.emit('end-audio-stream');
                 }
             };
+
+            // Start streaming to backend
+            if (socketRef.current?.connected) {
+                socketRef.current.emit('start-audio-stream');
+            }
 
             mediaRecorderRef.current.start(250); // Send chunks every 250ms
 
         } catch (error) {
             console.error("[Recorder] CRITICAL: Failed to execute 'start' on 'MediaRecorder'.", error);
-            alert("There was a critical error starting the audio recorder. Please check browser permissions or try another browser.");
+            setError("Failed to start audio recorder. Please check browser permissions.");
         }
-    };
+    }, [supportedMimeType]);
 
-    const stopRecording = () => {
+    const stopRecording = useCallback(() => {
         if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
             console.log("[Recorder] Stopping MediaRecorder.");
             mediaRecorderRef.current.stop();
         }
-    };
+    }, []);
 
-    const handleStartInterview = () => {
-        if (socketRef.current.connected) {
-            console.log('[Socket] ==> Emitting start-interview.');
-            socketRef.current.emit('start-interview');
-            setInterviewState('Interviewing');
-        } else {
-            console.error("Cannot start interview: Socket not connected.");
+    const handleStartInterview = useCallback(() => {
+        try {
+            if (socketRef.current?.connected) {
+                console.log('[Socket] ==> Emitting start-interview.');
+                socketRef.current.emit('start-interview');
+                setInterviewState('Interviewing');
+                setError(null);
+            } else {
+                console.error("Cannot start interview: Socket not connected.");
+                setError("Cannot start interview: Not connected to server");
+            }
+        } catch (error) {
+            console.error('[Interview] Error starting interview:', error);
+            setError('Failed to start interview');
         }
-    };
+    }, []);
 
-    const handleToggleAnswer = () => {
-        if (!isRecording) {
-            setIsRecording(true);
-            startRecording();
-        } else {
-            setIsRecording(false);
-        stopRecording();
-        // Submit the full transcript for this question
-        if (socketRef.current.connected) {
-            socketRef.current.emit('end-answer', { transcript: transcriptBufferRef.current.trim() });
-        }
-        }
-    };
+    const handleToggleAnswer = useCallback(() => {
+        try {
+            if (!isRecording) {
+                setIsRecording(true);
+                startRecording();
+            } else {
 
-    const handleSkipBotVoice = () => {
-        if (window.speechSynthesis) {
-            window.speechSynthesis.cancel();
+                setIsRecording(false);
+                stopRecording();
+                // Submit the full transcript for this question
+                if (socketRef.current?.connected) {
+                    socketRef.current.emit('end-answer', { transcript: transcriptBufferRef.current.trim() });
+                }
+            }
+        } catch (error) {
+            console.error('[Interview] Error toggling answer:', error);
+            setError('Failed to toggle recording');
         }
-        setIsBotSpeaking(false);
-    };
+    }, [isRecording, startRecording, stopRecording]);
+
+    const handleSkipBotVoice = useCallback(() => {
+        try {
+            stopSpeaking();
+        } catch (error) {
+            console.error('[TTS] Error stopping speech:', error);
+        }
+    }, [stopSpeaking]);
+
+    // ---- EFFECT 3: Ensure final cleanup when interview is finished ----
+    useEffect(() => {
+        if (interviewState === 'Finished' && !hasFinalCleanupRef.current) {
+            try {
+                console.log('[Cleanup] Interview finished - turning off camera and microphone...');
+                stopRecording();
+                stopSpeaking();
+                cleanupMedia();
+                
+                // Force clear all video elements to release camera immediately
+                const videoElements = document.querySelectorAll('video');
+                videoElements.forEach(video => {
+                    if (video.srcObject) {
+                        video.srcObject.getTracks().forEach(track => {
+                            track.stop();
+                            console.log(`[Cleanup] Stopped track: ${track.kind}`);
+                        });
+                        video.srcObject = null;
+                    }
+                });
+                
+                hasFinalCleanupRef.current = true;
+                console.log('[Cleanup] Final cleanup executed on interview finish - camera and mic turned off.');
+            } catch (err) {
+                console.error('[Cleanup] Error during final cleanup:', err);
+            }
+        }
+        if (interviewState !== 'Finished') {
+            hasFinalCleanupRef.current = false;
+        }
+    }, [interviewState, stopRecording, stopSpeaking, cleanupMedia]);
 
     const renderContent = () => {
+        // Show error screen if there's a critical error
+        if (error && (error.includes('Media Error') || error.includes('browser does not support'))) {
+            return (
+                <div className="w-full max-w-2xl mx-auto bg-white/80 backdrop-blur-xl rounded-3xl shadow-2xl border border-white/20 p-8 text-center">
+                    <div className="flex items-center justify-center w-20 h-20 bg-gradient-to-br from-rose-100 to-red-100 rounded-2xl mx-auto mb-6">
+                        <AlertCircle className="h-10 w-10 text-rose-600" />
+                    </div>
+                    <h1 className="text-3xl font-bold mb-4 text-slate-900">Setup Error</h1>
+                    <p className="text-slate-600 mb-8 text-lg leading-relaxed">{error}</p>
+                    <div className="space-y-4">
+                        <button 
+                            onClick={() => window.location.reload()} 
+                            className="px-8 py-4 bg-gradient-to-r from-blue-600 to-purple-600 text-white rounded-2xl hover:from-blue-700 hover:to-purple-700 transition-all duration-300 font-semibold transform hover:scale-105 shadow-lg hover:shadow-xl"
+                        >
+                            Retry Setup
+                        </button>
+                        <button 
+                            onClick={() => setError(null)} 
+                            className="px-8 py-4 bg-gradient-to-r from-slate-500 to-slate-600 text-white rounded-2xl hover:from-slate-600 hover:to-slate-700 transition-all duration-300 font-semibold transform hover:scale-105 shadow-lg hover:shadow-xl ml-4"
+                        >
+                            Dismiss
+                        </button>
+                    </div>
+                </div>
+            );
+        }
+
         switch (interviewState) {
             case 'Interviewing': 
                 return <InterviewScreen 
@@ -694,6 +1030,7 @@ const VideoInterviewPage = () => {
                     onSkipBotVoice={handleSkipBotVoice}
                     isRecording={isRecording}
                     isBotSpeaking={isBotSpeaking}
+                    error={error}
                 />;
             case 'Finished': 
                 return <ThankYouScreen />;
@@ -702,7 +1039,8 @@ const VideoInterviewPage = () => {
                     onStartInterview={handleStartInterview} 
                     localStream={localStreamRef.current} 
                     isCameraReady={isCameraReady} 
-                    isSocketReady={isSocketReady} 
+                    isSocketReady={isSocketReady}
+                    error={error}
                 />;
         }
     };

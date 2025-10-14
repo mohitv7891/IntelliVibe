@@ -8,13 +8,9 @@ const GoogleAuthSuccess = () => {
     const params = new URLSearchParams(window.location.search);
     const token = params.get('token');
     if (token) {
-      // Store token in localStorage (or context)
       localStorage.setItem('userInfo', JSON.stringify({ token }));
-      // Optionally, decode token to get user role and redirect accordingly
-      // For now, just redirect to dashboard
       navigate('/candidate/dashboard', { replace: true });
     } else {
-      // If no token, redirect to login
       navigate('/login', { replace: true });
     }
   }, [navigate]);
