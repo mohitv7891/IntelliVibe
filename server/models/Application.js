@@ -1,42 +1,14 @@
 const mongoose = require('mongoose');
-const stageHistorySchema = new mongoose.Schema({
-    stage: {
-        type: String,
-        required: true,
-    },
-    timestamp: {
-        type: Date,
-        default: Date.now,
-    },
-    status: {
-        type: String,
-        enum: ['completed', 'passed', 'failed', 'in_progress', 'scheduled'],
-        required: true,
-    },
-    score: Number,
-    notes: String,
-    scheduledDate: Date,
-    employerContact: {
-        name: String,
-        email: String,
-        phone: String,
-    },
-});
 
+// Import modular schemas
+const stageHistorySchema = require('./schemas/stageHistorySchema');
+const quizResultSchema = require('./schemas/quizResultSchema');
+const videoTranscriptSchema = require('./schemas/videoTranscriptSchema');
 
-const quizResultSchema = new mongoose.Schema({
-    questionId: { type: mongoose.Schema.Types.ObjectId, required: true },
-    userAnswer: Number,
-    correctAnswer: Number,
-    isCorrect: Boolean,
-});
-
-const videoTranscriptSchema = new mongoose.Schema({
-    questionId: { type: mongoose.Schema.Types.ObjectId, ref: 'InterviewQuestion' }, 
-    question: String,
-    answer: String,
-    duration: Number, 
-});
+// Import constants and methods
+const { APPLICATION_STATUS, SCREENING_STAGES, INTERVIEW_TYPES, EMPLOYER_INTERVIEW_STATUS, EMPLOYER_DECISION } = require('./constants/applicationConstants');
+const { calculateProgressPercentage, getCurrentStageInfo } = require('./methods/applicationMethods');
+const { calculateOverallScore } = require('./middleware/applicationMiddleware');
 
 const applicationSchema = new mongoose.Schema({
     job: { type: mongoose.Schema.Types.ObjectId, ref: 'Job', required: true },
@@ -45,31 +17,15 @@ const applicationSchema = new mongoose.Schema({
     
     status: {
         type: String,
-        enum: ['pending', 'reviewed', 'shortlisted', 'rejected', 'selected_for_employer', 'hired', 'AI Interview Passed', 'AI Interview Failed'],
-        default: 'pending',
+        enum: Object.values(APPLICATION_STATUS),
+        default: APPLICATION_STATUS.PENDING,
     },
     
     // Screening stage tracking - Updated with new stages
     screeningStage: {
         type: String,
-        enum: [
-            'resume_uploaded',
-            'resume_screening',
-            'resume_rejected',
-            'quiz_pending',
-            'quiz_in_progress',
-            'quiz_failed',
-            'video_pending',
-            'video_in_progress',
-            'video_completed',
-            'final_review',
-            'selected_for_employer',
-            'employer_scheduled',
-            'employer_interview_completed',
-            'hired',
-            'manual_review_needed'
-        ],
-        default: 'resume_uploaded',
+        enum: Object.values(SCREENING_STAGES),
+        default: SCREENING_STAGES.RESUME_UPLOADED,
     },
     
     stageHistory: [stageHistorySchema],
@@ -119,8 +75,8 @@ const applicationSchema = new mongoose.Schema({
         scheduledTime: String,
         interviewType: {
             type: String,
-            enum: ['phone', 'video', 'onsite'],
-            default: 'video'
+            enum: Object.values(INTERVIEW_TYPES),
+            default: INTERVIEW_TYPES.VIDEO
         },
         employerContact: {
             name: String,
@@ -132,14 +88,14 @@ const applicationSchema = new mongoose.Schema({
         notes: String,
         status: {
             type: String,
-            enum: ['pending', 'confirmed', 'completed', 'cancelled'],
-            default: 'pending'
+            enum: Object.values(EMPLOYER_INTERVIEW_STATUS),
+            default: EMPLOYER_INTERVIEW_STATUS.PENDING
         },
         feedback: String,
         decision: {
             type: String,
-            enum: ['hired', 'rejected', 'pending'],
-            default: 'pending'
+            enum: Object.values(EMPLOYER_DECISION),
+            default: EMPLOYER_DECISION.PENDING
         }
     },
     
@@ -176,165 +132,12 @@ applicationSchema.index({ job: 1, candidate: 1 }, { unique: true });
 applicationSchema.index({ job: 1, screeningStage: 1 });
 applicationSchema.index({ candidate: 1, status: 1 });
 
-applicationSchema.pre('save', function(next) {
-    if (this.isModified('aiMatchScore') || this.isModified('quizScore') || this.isModified('videoAnalysisReport.overallScore')) {
-        const breakdown = this.scoringBreakdown;
-        let totalWeight = 0;
-        let weightedScore = 0;
-        
-        if (this.aiMatchScore !== null) {
-            weightedScore += this.aiMatchScore * (breakdown.resumeWeight / 100);
-            totalWeight += breakdown.resumeWeight;
-        }
-        
-        if (this.quizScore !== null) {
-            weightedScore += this.quizScore * (breakdown.quizWeight / 100);
-            totalWeight += breakdown.quizWeight;
-        }
-        
-        // Use optional chaining for safety
-        if (this.videoAnalysisReport?.overallScore != null) {
-            weightedScore += this.videoAnalysisReport.overallScore * (breakdown.videoWeight / 100);
-            totalWeight += breakdown.videoWeight;
-        }
-        
-        this.overallScore = totalWeight > 0 ? Math.round((weightedScore * 100) / totalWeight) : null;
-    }
-    
-    next();
-});
+// Pre-save middleware
+applicationSchema.pre('save', calculateOverallScore);
 
-applicationSchema.methods.calculateProgressPercentage = function() {
-    const stageProgress = {
-        'resume_uploaded': 10,
-        'resume_screening': 20,
-        'resume_rejected': 100, // End state
-        'quiz_pending': 30,
-        'quiz_in_progress': 40,
-        'quiz_failed': 100, // End state
-        'video_pending': 50,
-        'video_in_progress': 60,
-        'video_completed': 70,
-        'video_failed': 100, // End state
-        'final_review': 80,
-        'selected_for_employer': 85,
-        'employer_scheduled': 90,
-        'employer_interview_completed': 95,
-        'hired': 100,
-        'manual_review_needed': 25
-    };
-    
-    this.progressPercentage = stageProgress[this.screeningStage] || 0;
-    return this.progressPercentage;
-};
-
-applicationSchema.methods.getCurrentStageInfo = function() {
-    const stageInfo = {
-        'resume_uploaded': {
-            title: 'Resume Uploaded',
-            description: 'Your resume has been uploaded and is being processed',
-            icon: '📄',
-            color: 'blue'
-        },
-        'resume_screening': {
-            title: 'AI Resume Analysis',
-            description: 'AI is analyzing your resume against job requirements',
-            icon: '🤖',
-            color: 'blue'
-        },
-        'resume_rejected': {
-            title: 'Resume Screening Failed',
-            description: 'Your resume did not meet the minimum requirements',
-            icon: '❌',
-            color: 'red'
-        },
-        'quiz_pending': {
-            title: 'Skills Assessment Pending',
-            description: 'You qualify for the technical skills assessment',
-            icon: '📝',
-            color: 'green'
-        },
-        'quiz_in_progress': {
-            title: 'Skills Assessment in Progress',
-            description: 'Complete the technical skills assessment',
-            icon: '⏳',
-            color: 'yellow'
-        },
-        'quiz_failed': {
-            title: 'Skills Assessment Failed',
-            description: 'You did not pass the technical skills assessment',
-            icon: '❌',
-            color: 'red'
-        },
-        'video_pending': {
-            title: 'Video Interview Pending',
-            description: 'You qualify for the AI-powered video interview',
-            icon: '🎥',
-            color: 'green'
-        },
-        'video_in_progress': {
-            title: 'Video Interview in Progress',
-            description: 'Complete the AI-powered video interview',
-            icon: '⏳',
-            color: 'yellow'
-        },
-        'video_completed': {
-            title: 'Video Interview Completed',
-            description: 'Your video interview has been analyzed',
-            icon: '✅',
-            color: 'green'
-        },
-        'video_failed': {
-            title: 'Video Interview Failed',
-            description: 'You did not pass the video interview',
-            icon: '❌',
-            color: 'red'
-        },
-        'final_review': {
-            title: 'Final Review',
-            description: 'Your application is under final review',
-            icon: '🔍',
-            color: 'blue'
-        },
-        'selected_for_employer': {
-            title: 'Selected for Employer Interview',
-            description: 'Congratulations! You\'ve been selected for the final interview',
-            icon: '🎉',
-            color: 'green'
-        },
-        'employer_scheduled': {
-            title: 'Employer Interview Scheduled',
-            description: 'Your interview with the employer has been scheduled',
-            icon: '📅',
-            color: 'green'
-        },
-        'employer_interview_completed': {
-            title: 'Employer Interview Completed',
-            description: 'Your interview with the employer has been completed',
-            icon: '✅',
-            color: 'blue'
-        },
-        'hired': {
-            title: 'Hired',
-            description: 'Congratulations! You have been hired',
-            icon: '🎊',
-            color: 'green'
-        },
-        'manual_review_needed': {
-            title: 'Manual Review Required',
-            description: 'Your application requires manual review',
-            icon: '👤',
-            color: 'orange'
-        }
-    };
-    
-    return stageInfo[this.screeningStage] || {
-        title: 'Unknown Stage',
-        description: 'Application status is unclear',
-        icon: '❓',
-        color: 'gray'
-    };
-};
+// Instance methods
+applicationSchema.methods.calculateProgressPercentage = calculateProgressPercentage;
+applicationSchema.methods.getCurrentStageInfo = getCurrentStageInfo;
 
 const Application = mongoose.model('Application', applicationSchema);
 

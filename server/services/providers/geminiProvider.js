@@ -1,26 +1,15 @@
-const { GoogleGenerativeAI } = require('@google/generative-ai');
+const { GoogleGenAI } = require("@google/genai");
 
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+const ai = new GoogleGenAI({apiKey: process.env.GEMINI_API_KEY});
 
 const getModel = (fallback = false) => {
-  const modelName = fallback ? "gemini-1.5-flash" : "gemini-1.5-flash-latest";
-  return genAI.getGenerativeModel({ model: modelName });
-};
-
-const retryWithBackoff = async (fn, maxRetries = 3, baseDelay = 1000) => {
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    try {
-      return await fn();
-    } catch (error) {
-      const isRetryableError = error.status === 503 || error.status === 429 || error.message?.includes('overloaded');
-      if (attempt === maxRetries || !isRetryableError) {
-        throw error;
-      }
-      const delay = baseDelay * Math.pow(2, attempt - 1);
-      console.log(`Attempt ${attempt} failed, retrying in ${delay}ms...`);
-      await new Promise(resolve => setTimeout(resolve, delay));
+  const modelName = fallback ? "gemini-2.0-flash-001" : "gemini-2.0-flash-001";
+  // Return a thin wrapper to preserve existing `model.generateContent(prompt)` usage
+  return {
+    generateContent: async (input) => {
+      return await ai.models.generateContent({ model: modelName, contents: input });
     }
-  }
+  };
 };
 
 const generateInitialQuestion = async (jobDetails, resumeText) => {
@@ -48,11 +37,8 @@ const generateInitialQuestion = async (jobDetails, resumeText) => {
 
   try {
     const model = getModel();
-    const result = await retryWithBackoff(async () => {
-      return await model.generateContent(prompt);
-    });
-    const response = result.response;
-    return response.text();
+    const result = await model.generateContent(prompt);
+    return result.text;
   } catch (error) {
     try {
       console.log('Main model failed, trying fallback model...');
@@ -102,10 +88,8 @@ const generateFollowUpQuestion = async (transcriptHistory, jobDetails) => {
     
   try {
     const model = getModel();
-    const result = await retryWithBackoff(async () => {
-      return await model.generateContent(prompt);
-    });
-    return result.response.text();
+    const result = await model.generateContent(prompt);
+    return result.text;
   } catch (error) {
     console.error("Error generating follow-up question:", error);
     return "Thank you for that explanation. Can you elaborate on the specific technologies you used?";
@@ -132,10 +116,8 @@ const analyzeInterviewTranscript = async (transcript, jobDetails) => {
 
   try {
     const model = getModel();
-    const result = await retryWithBackoff(async () => {
-      return await model.generateContent(prompt);
-    });
-    const responseText = result.response.text().trim();
+    const result = await model.generateContent(prompt);
+    const responseText = result.text.trim();
     const jsonMatch = responseText.match(/\{[\s\S]*\}/);
     if (jsonMatch) {
       return JSON.parse(jsonMatch[0]);

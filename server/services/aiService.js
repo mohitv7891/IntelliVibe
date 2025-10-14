@@ -1,49 +1,13 @@
-const { GoogleGenerativeAI } = require('@google/generative-ai');
 require('dotenv').config();
+const { GoogleGenAI } = require("@google/genai");
+
 
 // Initialize the Google Generative AI client
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 
-/**
- * Retry function with multiple model fallbacks for handling API failures
- */
-const retryWithBackoff = async (fn) => {
-  const modelName = "gemini-1.5-flash-latest";
-  console.log(`Trying model: ${modelName}`);
-  
-  try {
-    return await fn(modelName);
-  } catch (error) {
-    console.log(`Model ${modelName} failed:`, error.message);
-    throw error;
-  }
-};
+const ai = new GoogleGenAI({apiKey: "AIzaSyBap1lco8jsOO5180dMC9MIcGSImwUQhug"});
 
-// Helper function to get the Gemini model configured for JSON output
-const getJsonModel = (modelName = "gemini-1.5-flash-latest") => {
-  return genAI.getGenerativeModel({
-    model: modelName, 
-    generationConfig: {
-      response_mime_type: "application/json",
-    },
-  });
-};
 
-// Helper function to get the Gemini model configured for plain text output
-const getTextModel = (modelName = "gemini-1.5-flash-latest") => {
-  return genAI.getGenerativeModel({
-    model: modelName,
-    generationConfig: {
-      response_mime_type: "text/plain",
-    },
-  });
-};
 
-/**
- * Analyzes a resume against a job description using Gemini.
- * (This function is already correct and remains unchanged)
- */
-   // Making the prompt more explicit to ask for an integer.
    const analyzeResume = async (resumeText, jobDetails) => {
     try {
         const prompt = `As an expert recruitment AI assistant, analyze the provided resume against the job requirements.
@@ -87,12 +51,16 @@ ${resumeText}`;
             skills: jobDetails.skills,
             resumeLength: resumeText.length
         });
-
-        const result = await retryWithBackoff(async (modelName) => {
-            const model = getJsonModel(modelName);
-            return await model.generateContent(prompt);
-        });
-        const responseText = result.response.text();
+        // const model = getJsonModel();
+        const result = await ai.models.generateContent({
+          model: "gemini-2.5-pro",
+          contents: prompt,
+          config: {
+            responseMimeType: "application/json"
+          }
+      });
+      console.log(result);
+        const responseText = result.text;
         
         console.log('Raw AI response:', responseText);
         
@@ -191,12 +159,15 @@ Create challenging but fair technical questions that test practical knowledge of
 Job Title: ${jobDetails.title}
 Required Skills: ${jobDetails.skills?.join(', ') || 'Not specified'}
 Description: ${jobDetails.description}`;
-
-    const result = await retryWithBackoff(async (modelName) => {
-      const model = getJsonModel(modelName);
-      return await model.generateContent(prompt);
-    });
-    const responseText = result.response.text();
+    // const model = getJsonModel();
+    const result = await ai.models.generateContent({
+      model: "gemini-2.5-pro",
+      contents: prompt,
+      config: {
+        responseMimeType: "application/json"
+      }
+  });
+    const responseText = result.text;
     const questions = JSON.parse(responseText);
 
     // Basic validation to ensure the AI returned the correct number of questions
@@ -216,16 +187,19 @@ Description: ${jobDetails.description}`;
 const generateJobDescription = async (jobDetails) => {
   try {
     const prompt = `You are an expert HR assistant. Write a compelling, clear, and attractive job description for the following job posting. Use a professional tone, highlight the company, required skills, and location. The description should be a single, well-written paragraph of at least 100 words. Do NOT return JSON or any structured data, just the paragraph text.\n\nJob Title: ${jobDetails.title}\nCompany: ${jobDetails.companyName}\nSkills: ${jobDetails.skills}\nLocation: ${jobDetails.location}\n`;
-    const result = await retryWithBackoff(async (modelName) => {
-      const model = getTextModel(modelName);
-      return await model.generateContent(prompt);
+    const result = await ai.models.generateContent({
+      model: "gemini-2.5-flash",
+      contents: prompt
     });
-    const responseText = result.response.text();
+    console.log("generate with AI: ", result.text);
+    const responseText = result.text;
     return responseText;
   } catch (error) {
     console.error('Error generating job description:', error);
     throw new Error('Failed to generate job description: ' + error.message);
   }
+ 
+
 };
 
 module.exports = {
