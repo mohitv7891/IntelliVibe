@@ -55,17 +55,22 @@ exports.applyForJob = async (req, res) => {
         const resumeText = pdfData.text;
 
         // Analyze with AI
-        const aiAnalysis = await analyzeResume(resumeText, {
-            title: job.title,
-            company: job.companyName,
-            skills: job.skills,
-            description: job.description,
-            experienceLevel: job.experienceLevel,
-            jobType: job.jobType,
-            location: job.location,
-        });
-
-        console.log(" aiAnalysis ", aiAnalysis);
+        let aiAnalysis;
+        try {
+            aiAnalysis = await analyzeResume(resumeText, {
+                title: job.title,
+                company: job.companyName,
+                skills: job.skills,
+                description: job.description,
+                experienceLevel: job.experienceLevel,
+                jobType: job.jobType,
+                location: job.location,
+            });
+            console.log(" aiAnalysis ", aiAnalysis);
+        } catch (analysisError) {
+            console.error('AI analysis failed, but this should not happen due to fallback');
+            throw analysisError;
+        }
         // Only create and save application if AI analysis succeeds
         const application = new Application({
             job: jobId,
@@ -183,11 +188,10 @@ exports.applyForJob = async (req, res) => {
         }
     } catch (aiError) {
         console.error('AI analysis error:', aiError);
-        // Do NOT save the application if AI fails
         return res.status(503).json({
             success: false,
-            message: 'AI analysis failed. Please try again later.',
-            error: aiError.message || aiError.toString()
+            message: 'Resume analysis temporarily unavailable. Please try again later.',
+            error: 'AI service is currently experiencing issues'
         });
     }
 };
@@ -375,31 +379,32 @@ exports.getApplicationStats = async (req, res) => {
 };
 
 
-exports.getApplicationQuiz = async (req, res) => {
+// Unified quiz fetch handler used by both "getApplicationQuiz" and "getQuizForApplication"
+const getQuizForApplicationHandler = async (req, res) => {
     try {
-        const application = await Application.findById(req.params.id);
+        // Support both route param names for backward compatibility
+        const applicationId = req.params.applicationId || req.params.id;
 
-        // Security checks
+        const application = await Application.findOne({
+            _id: applicationId
+        }).populate('job');
+
         if (!application) {
-            return res.status(404).json({ message: 'Application not found.' });
+            return res.status(404).json({ message: 'Application not found' });
         }
-        if (application.candidate.toString() !== req.user._id.toString()) {
-            return res.status(403).json({ message: 'You are not authorized to view this quiz.' });
-        }
+
         if (application.screeningStage !== 'quiz_pending' && application.screeningStage !== 'quiz_in_progress') {
-            return res.status(400).json({ message: 'Quiz is not available for this application.' });
+            return res.status(400).json({ 
+                message: 'Quiz not available for this application',
+                currentStage: application.screeningStage 
+            });
         }
 
-        // Fetch the quiz, but exclude correct answers from the payload
-        const quiz = await Quiz.findOne({ job: application.job })
-            .populate('job', 'title companyName')
-            .select('questions.question questions.options questions._id timeLimit');
-        
+        const quiz = await Quiz.findOne({ job: application.job._id }).populate('job', 'title companyName');
         if (!quiz) {
-            return res.status(500).json({ message: 'Could not find the quiz for this job.' });
+            return res.status(404).json({ message: 'Quiz not found' });
         }
 
-        // Mark quiz as started if it's the first time
         if (application.screeningStage === 'quiz_pending') {
             application.screeningStage = 'quiz_in_progress';
             application.quizStartedAt = new Date();
@@ -407,25 +412,26 @@ exports.getApplicationQuiz = async (req, res) => {
             await application.save();
         }
 
-        res.json({
+        // Do not expose correct answers
+        const questionsWithoutAnswers = quiz.questions.map(q => ({
+            _id: q._id,
+            question: q.question,
+            options: q.options
+        }));
+
+        return res.json({
             applicationId: application._id,
-            jobTitle: quiz.job.title,
-            companyName: quiz.job.companyName,
+            jobTitle: application.job.title,
+            companyName: application.job.companyName,
             timeLimit: quiz.timeLimit,
-            questions: quiz.questions
+            questions: questionsWithoutAnswers
         });
 
     } catch (error) {
-        console.error("Error fetching quiz data:", error);
-        res.status(500).json({ message: "Server error while fetching quiz." });
+        console.error('Error fetching quiz data:', error);
+        return res.status(500).json({ message: 'Server Error', error: error.message });
     }
 };
-
-
-
-
-
-
 
 exports.updateApplicationStatus = async (req, res) => {
     try {
@@ -499,53 +505,7 @@ const QUIZ_PASSING_SCORE = 70; // Minimum quiz score to proceed to video
 // @desc    Get quiz for an application
 // @route   GET /api/applications/:applicationId/quiz
 // @access  Private/Candidate
-exports.getQuizForApplication = async (req, res) => {
-    try {
-        const { applicationId } = req.params;
-        
-        const application = await Application.findOne({
-            _id: applicationId,
-            candidate: req.user._id
-        }).populate('job');
-
-        if (!application) {
-            return res.status(404).json({ message: 'Application not found' });
-        }
-
-        if (application.screeningStage !== 'quiz_pending' && application.screeningStage !== 'quiz_in_progress') {
-            return res.status(400).json({ 
-                message: 'Quiz not available for this application',
-                currentStage: application.screeningStage 
-            });
-        }
-
-        const quiz = await Quiz.findOne({ job: application.job._id });
-        if (!quiz) {
-            return res.status(404).json({ message: 'Quiz not found' });
-        }
-
-        // Don't send correct answers to frontend
-        const questionsWithoutAnswers = quiz.questions.map(q => ({
-            _id: q._id,
-            question: q.question,
-            options: q.options
-        }));
-
-        res.json({
-            applicationId: application._id,
-            jobTitle: application.job.title,
-            companyName: application.job.companyName,
-            timeLimit: quiz.timeLimit,
-            numberOfQuestions: quiz.questions.length,
-            passingScore: quiz.passingScore,
-            questions: questionsWithoutAnswers,
-            startedAt: application.quizStartedAt || null
-        });
-
-    } catch (error) {
-        res.status(500).json({ message: 'Server Error', error: error.message });
-    }
-};
+exports.getQuizForApplication = getQuizForApplicationHandler;
 
 // @desc    Submit quiz answers
 // @route   POST /api/applications/:applicationId/quiz/submit

@@ -16,7 +16,6 @@ import VideoInterviewPage from './pages/VideoInterviewPage';
 import GoogleAuthSuccess from './pages/GoogleAuthSuccess';
 import CandidateAnalytics from './pages/CandidateAnalytics';
 import Profile from './pages/Profile';
-
 function App() {
   return (
     <div

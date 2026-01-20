@@ -12,7 +12,6 @@ const {
     getQuizForApplication,
     submitQuizAnswers,
     updateApplicationStatus,
-    getApplicationQuiz,
     submitApplicationQuiz,
     completeVideoInterview,
     scheduleEmployerInterview,
@@ -20,7 +19,6 @@ const {
 } = require('../controllers/applicationController');
 
 
-router.get('/:id/quiz', protect, getApplicationQuiz);
 router.get('/:applicationId/quiz', protect, getQuizForApplication);
 router.post('/:applicationId/quiz/submit', protect, submitQuizAnswers);
 

@@ -71,7 +71,7 @@ module.exports = function attachInterviewSocket(io) {
         return;
       }
 
-      if (state.questionCount >= 5) {
+      if (state.questionCount >= 6) {
         console.log(`[Interview] Ending interview for ${socket.id}`);
         const analysis = await aiServiceManager.analyzeInterviewTranscript(state.fullTranscript, state.jobDetails);
         try {
